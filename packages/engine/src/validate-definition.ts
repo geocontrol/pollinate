@@ -21,16 +21,29 @@ export type DefinitionIssueCode =
   | "unreachable_rule"
   | "unreachable_page";
 
+/**
+ * Where an issue lives, so the builder can show it next to the right element.
+ * `part` narrows it within a page or question.
+ */
+export interface IssueTarget {
+  pageId?: string;
+  questionId?: string;
+  part?: "visibility" | "rule" | "options" | "settings";
+  /** Index into page.next when part is "rule". */
+  ruleIndex?: number;
+}
+
 export interface DefinitionIssue {
   severity: "error" | "warning";
   code: DefinitionIssueCode;
   message: string;
-  /** Human-readable location, e.g. "page 'intro' › question 'q_role'". */
+  /** Human-readable location using builder numbering, e.g. "Page 2 › Q3 › visibility". */
   location: string;
+  target: IssueTarget;
 }
 
 /** Operators allowed per question type. */
-const allowedOps: Record<QuestionType, readonly ComparisonOp[]> = {
+export const operatorsForType: Record<QuestionType, readonly ComparisonOp[]> = {
   single_choice: ["equals", "not_equals", "answered", "not_answered"],
   multiple_choice: ["includes", "excludes", "answered", "not_answered"],
   text: ["equals", "not_equals", "answered", "not_answered"],
@@ -41,9 +54,16 @@ const allowedOps: Record<QuestionType, readonly ComparisonOp[]> = {
 interface QuestionInfo {
   question: Question;
   pageIndex: number;
-  /** Position across the whole survey. */
+  /** Position across the whole survey (0-based); shown to users as Q{order+1}. */
   order: number;
 }
+
+interface Where {
+  location: string;
+  target: IssueTarget;
+}
+
+type AddIssue = (severity: DefinitionIssue["severity"], code: DefinitionIssueCode, where: Where, message: string) => void;
 
 /**
  * Semantic checks run before a survey version can be published. Errors block
@@ -56,38 +76,52 @@ interface QuestionInfo {
  */
 export function validateDefinition(survey: SurveyDefinition): DefinitionIssue[] {
   const issues: DefinitionIssue[] = [];
-  const add = (severity: DefinitionIssue["severity"], code: DefinitionIssueCode, location: string, message: string) =>
-    issues.push({ severity, code, location, message });
+  const add: AddIssue = (severity, code, where, message) =>
+    issues.push({ severity, code, message, location: where.location, target: where.target });
 
   // --- Index pages and questions, checking id uniqueness -------------------
   const pageIndex = new Map<string, number>();
   const questions = new Map<string, QuestionInfo>();
   let order = 0;
+  const pageLabel = (pi: number) => `Page ${pi + 1}`;
 
   survey.pages.forEach((page, pi) => {
-    const pageLoc = `page '${page.id}'`;
-    if (pageIndex.has(page.id)) add("error", "duplicate_page_id", pageLoc, `Page id '${page.id}' is used more than once`);
+    const pageWhere: Where = { location: pageLabel(pi), target: { pageId: page.id } };
+    if (pageIndex.has(page.id)) add("error", "duplicate_page_id", pageWhere, "Page id is used more than once");
     else pageIndex.set(page.id, pi);
 
-    if (page.questions.length === 0) add("warning", "empty_page", pageLoc, "Page has no questions");
+    if (page.questions.length === 0) add("warning", "empty_page", pageWhere, "Page has no questions");
 
     for (const q of page.questions) {
-      const qLoc = `${pageLoc} › question '${q.id}'`;
-      if (questions.has(q.id)) add("error", "duplicate_question_id", qLoc, `Question id '${q.id}' is used more than once`);
-      else questions.set(q.id, { question: q, pageIndex: pi, order: order++ });
+      const qWhere = (part?: IssueTarget["part"]): Where => ({
+        location: `${pageLabel(pi)} › Q${order + 1}${part ? ` › ${part}` : ""}`,
+        target: { pageId: page.id, questionId: q.id, part },
+      });
+      if (questions.has(q.id)) {
+        add("error", "duplicate_question_id", qWhere(), "Question id is used more than once");
+        order++;
+        continue;
+      }
+      const where = { options: qWhere("options"), settings: qWhere("settings") };
+      questions.set(q.id, { question: q, pageIndex: pi, order: order++ });
 
       if (q.type === "single_choice" || q.type === "multiple_choice") {
         const seen = new Set<string>();
         for (const o of q.options) {
-          if (seen.has(o.id)) add("error", "duplicate_option_id", qLoc, `Option id '${o.id}' is used more than once`);
+          if (seen.has(o.id)) add("error", "duplicate_option_id", where.options, "An option id is used more than once");
           seen.add(o.id);
         }
       }
-      checkBounds(q, qLoc, add);
+      checkBounds(q, where.settings, add);
     }
   });
 
-  if (questions.size === 0) add("error", "no_questions", "survey", "Survey has no questions");
+  if (questions.size === 0) add("error", "no_questions", { location: "Survey", target: {} }, "Survey has no questions");
+
+  const questionLabel = (id: string) => {
+    const info = questions.get(id);
+    return info ? `Q${info.order + 1}` : "a deleted question";
+  };
 
   // --- Conditions ----------------------------------------------------------
   /**
@@ -96,47 +130,52 @@ export function validateDefinition(survey: SurveyDefinition): DefinitionIssue[] 
    */
   const checkCondition = (
     condition: Condition,
-    location: string,
+    where: Where,
     isAllowed: (ref: QuestionInfo) => boolean,
     selfId?: string,
   ) => {
     for (const cmp of comparisonsIn(condition)) {
       const ref = questions.get(cmp.question);
       if (!ref) {
-        add("error", "unknown_question_reference", location, `Condition refers to unknown question '${cmp.question}'`);
+        add("error", "unknown_question_reference", where, "Condition refers to a question that no longer exists");
         continue;
       }
       if (cmp.question === selfId) {
-        add("error", "self_reference", location, "A question's visibility cannot depend on itself");
+        add("error", "self_reference", where, "A question's visibility cannot depend on itself");
         continue;
       }
       if (!isAllowed(ref)) {
         add(
           "error",
           "forward_reference",
-          location,
-          `Condition refers to question '${cmp.question}', which comes later in the survey`,
+          where,
+          `Condition refers to ${questionLabel(cmp.question)}, which is not answered before this point`,
         );
         continue;
       }
-      checkComparison(cmp, ref.question, location, add);
+      checkComparison(cmp, ref, where, add);
     }
   };
 
   survey.pages.forEach((page, pi) => {
-    const pageLoc = `page '${page.id}'`;
-
     if (page.visibleWhen) {
-      checkCondition(page.visibleWhen, `${pageLoc} › visibility`, (ref) => ref.pageIndex < pi);
+      checkCondition(
+        page.visibleWhen,
+        { location: `${pageLabel(pi)} › visibility`, target: { pageId: page.id, part: "visibility" } },
+        (ref) => ref.pageIndex < pi,
+      );
     }
 
     for (const q of page.questions) {
       if (!q.visibleWhen) continue;
       const self = questions.get(q.id);
-      if (!self) continue;
+      if (!self || self.question !== q) continue;
       checkCondition(
         q.visibleWhen,
-        `${pageLoc} › question '${q.id}' › visibility`,
+        {
+          location: `${pageLabel(pi)} › Q${self.order + 1} › visibility`,
+          target: { pageId: page.id, questionId: q.id, part: "visibility" },
+        },
         (ref) => ref.order < self.order,
         q.id,
       );
@@ -144,19 +183,22 @@ export function validateDefinition(survey: SurveyDefinition): DefinitionIssue[] 
 
     let unconditionalSeen = false;
     page.next.forEach((rule, ri) => {
-      const ruleLoc = `${pageLoc} › rule ${ri + 1}`;
+      const ruleWhere: Where = {
+        location: `${pageLabel(pi)} › rule ${ri + 1}`,
+        target: { pageId: page.id, part: "rule", ruleIndex: ri },
+      };
       if (unconditionalSeen) {
-        add("warning", "unreachable_rule", ruleLoc, "An earlier rule always matches, so this rule never runs");
+        add("warning", "unreachable_rule", ruleWhere, "An earlier rule always matches, so this rule never runs");
       }
       if (isUnconditional(rule.when)) unconditionalSeen = true;
-      if (rule.when) checkCondition(rule.when, ruleLoc, (ref) => ref.pageIndex <= pi);
+      if (rule.when) checkCondition(rule.when, ruleWhere, (ref) => ref.pageIndex <= pi);
 
       if (rule.then.action === "skip_to") {
         const target = pageIndex.get(rule.then.target);
         if (target === undefined) {
-          add("error", "unknown_skip_target", ruleLoc, `Skip target '${rule.then.target}' does not exist`);
+          add("error", "unknown_skip_target", ruleWhere, "Skips to a page that no longer exists");
         } else if (target <= pi) {
-          add("error", "backward_skip", ruleLoc, `Skip target '${rule.then.target}' is not after this page`);
+          add("error", "backward_skip", ruleWhere, `Can only skip forward, but ${pageLabel(target)} is not after this page`);
         }
       }
     });
@@ -182,7 +224,12 @@ export function validateDefinition(survey: SurveyDefinition): DefinitionIssue[] 
     });
     survey.pages.forEach((page, pi) => {
       if (!reachable[pi]) {
-        add("warning", "unreachable_page", `page '${page.id}'`, "No respondent can ever reach this page");
+        add(
+          "warning",
+          "unreachable_page",
+          { location: pageLabel(pi), target: { pageId: page.id } },
+          "No respondent can ever reach this page",
+        );
       }
     });
   }
@@ -198,50 +245,38 @@ function isUnconditional(when: Condition | undefined): boolean {
   return when === undefined || ("all" in when && when.all.length === 0);
 }
 
-function checkBounds(
-  q: Question,
-  location: string,
-  add: (s: DefinitionIssue["severity"], c: DefinitionIssueCode, l: string, m: string) => void,
-) {
+function checkBounds(q: Question, where: Where, add: AddIssue) {
   if (q.type === "multiple_choice") {
     const { minSelections: min, maxSelections: max } = q;
     if (min !== undefined && max !== undefined && min > max) {
-      add("error", "invalid_bounds", location, "minSelections is greater than maxSelections");
+      add("error", "invalid_bounds", where, "Minimum selections is greater than maximum selections");
     }
     if (min !== undefined && min > q.options.length) {
-      add("error", "invalid_bounds", location, "minSelections is greater than the number of options");
+      add("error", "invalid_bounds", where, "Minimum selections is greater than the number of options");
     }
   } else if (q.type === "rating") {
-    if (q.min >= q.max) add("error", "invalid_bounds", location, "Rating min must be less than max");
+    if (q.min >= q.max) add("error", "invalid_bounds", where, "Rating minimum must be less than the maximum");
   } else if (q.type === "number") {
     if (q.min !== undefined && q.max !== undefined && q.min > q.max) {
-      add("error", "invalid_bounds", location, "min is greater than max");
+      add("error", "invalid_bounds", where, "Minimum is greater than maximum");
     }
   }
 }
 
-function checkComparison(
-  cmp: Comparison,
-  question: Question,
-  location: string,
-  add: (s: DefinitionIssue["severity"], c: DefinitionIssueCode, l: string, m: string) => void,
-) {
-  if (!allowedOps[question.type].includes(cmp.op)) {
-    add(
-      "error",
-      "operator_not_supported",
-      location,
-      `Operator '${cmp.op}' cannot be used with ${question.type} question '${question.id}'`,
-    );
+function checkComparison(cmp: Comparison, ref: QuestionInfo, where: Where, add: AddIssue) {
+  const { question } = ref;
+  const label = `Q${ref.order + 1}`;
+  if (!operatorsForType[question.type].includes(cmp.op)) {
+    add("error", "operator_not_supported", where, `'${cmp.op}' cannot be used with ${label}'s question type`);
     return;
   }
 
   if (cmp.op === "answered" || cmp.op === "not_answered") {
-    if (cmp.value !== undefined) add("error", "unexpected_value", location, `Operator '${cmp.op}' takes no value`);
+    if (cmp.value !== undefined) add("error", "unexpected_value", where, `'${cmp.op}' takes no value`);
     return;
   }
   if (cmp.value === undefined) {
-    add("error", "missing_value", location, `Operator '${cmp.op}' needs a value`);
+    add("error", "missing_value", where, `Condition on ${label} needs a value`);
     return;
   }
 
@@ -249,20 +284,15 @@ function checkComparison(
     case "single_choice":
     case "multiple_choice":
       if (typeof cmp.value !== "string" || !question.options.some((o) => o.id === cmp.value)) {
-        add(
-          "error",
-          "unknown_option_reference",
-          location,
-          `'${cmp.value}' is not an option of question '${question.id}'`,
-        );
+        add("error", "unknown_option_reference", where, `Condition refers to an option ${label} no longer has`);
       }
       return;
     case "text":
-      if (typeof cmp.value !== "string") add("error", "invalid_value", location, "Expected a text value");
+      if (typeof cmp.value !== "string") add("error", "invalid_value", where, "Expected a text value");
       return;
     case "rating":
     case "number":
-      if (typeof cmp.value !== "number") add("error", "invalid_value", location, "Expected a numeric value");
+      if (typeof cmp.value !== "number") add("error", "invalid_value", where, "Expected a numeric value");
       return;
   }
 }

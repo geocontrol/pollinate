@@ -22,6 +22,20 @@
       "when": 1792246110591,
       "tag": "0002_auth",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1792247574637,
+      "tag": "0003_versioning",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1792247576150,
+      "tag": "0004_published_immutable",
+      "breakpoints": true
     }
   ]
 }

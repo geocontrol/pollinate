@@ -58,6 +58,18 @@ describe("validateDefinition", () => {
     expect(codes(input)).toContain("error:forward_reference");
   });
 
+  it("targets issues at the page, question and rule they belong to", () => {
+    const input = cloneInput();
+    input.pages[0]!.questions[0]!.visibleWhen = { question: "q_satisfaction", op: "gte", value: 3 };
+    input.pages[2]!.next = [{ then: { action: "skip_to", target: "intro" } }];
+    const issues = validateDefinition(parseSurveyDefinition(input));
+    expect(issues.map((i) => [i.location, i.target])).toEqual([
+      ["Page 1 › Q1 › visibility", { pageId: "intro", questionId: "q_role", part: "visibility" }],
+      ["Page 3 › rule 1", { pageId: "general", part: "rule", ruleIndex: 0 }],
+    ]);
+    expect(issues[0]!.message).toBe("Condition refers to Q5, which is not answered before this point");
+  });
+
   it("rejects a question depending on itself", () => {
     const input = cloneInput();
     input.pages[4]!.questions[0]!.visibleWhen = { question: "q_anything_else", op: "answered" };
@@ -111,7 +123,9 @@ describe("validateDefinition", () => {
     // Everyone who sees 'general' now skips to 'final', so 'low_sat' is unreachable.
     input.pages[2]!.next = [{ then: { action: "skip_to", target: "final" } }];
     const issues = validateDefinition(parseSurveyDefinition(input));
-    expect(issues).toEqual([expect.objectContaining({ code: "unreachable_page", location: "page 'low_sat'" })]);
+    expect(issues).toEqual([
+      expect.objectContaining({ code: "unreachable_page", location: "Page 4", target: { pageId: "low_sat" } }),
+    ]);
     expect(hasBlockingIssues(issues)).toBe(false);
   });
 
