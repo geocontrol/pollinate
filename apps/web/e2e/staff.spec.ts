@@ -35,7 +35,7 @@ test("admin journey: pick org, manage members, sign out", async ({ page }) => {
   await expect(page.getByRole("heading", { name: "Choose an organisation" })).toBeVisible();
   await page.getByRole("link", { name: new RegExp(state.orgName) }).click();
   await expect(page).toHaveURL(new RegExp(`/o/${state.orgSlug}$`));
-  await expect(page.getByText("No surveys yet")).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Surveys" })).toBeVisible();
 
   // Add an analyst.
   await page.getByRole("link", { name: "Members" }).click();

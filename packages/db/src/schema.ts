@@ -120,7 +120,8 @@ export const surveys = pgTable(
 
 /**
  * One row per version. A version is editable while `published_at` is null and
- * frozen once published; responses always reference a published version.
+ * frozen once published (enforced by a trigger, see migrations/0004); responses
+ * always reference a published version. At most one draft exists per survey.
  */
 export const surveyVersions = pgTable(
   "survey_versions",
@@ -130,12 +131,16 @@ export const surveyVersions = pgTable(
     surveyId: uuid("survey_id").notNull(),
     version: integer("version").notNull(),
     definition: jsonb("definition").$type<SurveyDefinition>().notNull(),
+    /** Incremented on every draft save; used to detect concurrent edits. */
+    revision: integer("revision").notNull().default(1),
     publishedAt: timestamp("published_at", { withTimezone: true }),
+    publishedBy: uuid("published_by").references(() => users.id, { onDelete: "set null" }),
     ...timestamps,
   },
   (t) => [
     unique("survey_versions_survey_version_key").on(t.surveyId, t.version),
     unique("survey_versions_org_id_key").on(t.organizationId, t.id),
+    uniqueIndex("survey_versions_one_draft_idx").on(t.surveyId).where(sql`${t.publishedAt} is null`),
     foreignKey({
       name: "survey_versions_survey_fk",
       columns: [t.organizationId, t.surveyId],

@@ -12,8 +12,9 @@ packages/
   engine/   Survey definition schema, branching evaluator, validation (pure TS — runs in browser and server)
   db/       Drizzle schema, migrations, tenant-scoped access (Postgres row-level security)
   auth/     Passwords, sessions, memberships and role permissions
+  surveys/  Survey versioning: drafts, optimistic-concurrency saves, publishing
 apps/
-  web/      Next.js staff app: sign-in, organisation picker, members, platform admin
+  web/      Next.js staff app: sign-in, organisations, members, survey builder and preview
 ```
 
 ## Getting started
@@ -60,6 +61,12 @@ forward, so every path terminates.
 `computePath(definition, answers)` is the single source of truth for a
 respondent's route. Answers to questions that branching has hidden are kept but
 reported as `inapplicableQuestionIds` and never influence branching or analysis.
+
+**Versions.** A survey has at most one draft version, editable and autosaved by
+the builder (saves carry a `revision`, so a stale editor gets a conflict instead
+of overwriting). Publishing runs `validateDefinition()` and freezes the version;
+a database trigger rejects any later change to a published version. Editing
+again starts a new draft copied from the latest published version.
 
 **Tenancy.** Every tenant table carries `organization_id`, has forced RLS, and
 references other tenant rows by `(organization_id, id)`. Access tenant data only
